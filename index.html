@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>
+    body{
+        margin:0;
+        font-family:Arial,Helvetica,sans-serif;
+        background:#f9f9f9;
+        color:#333;
+        display:flex;
+        flex-direction:column;
+        align-items:center;
+        padding:20px;
+    }
+    h1{
+        font-size:2rem;
+        margin-bottom:0.5rem;
+        text-align:center;
+    }
+    p{
+        max-width:600px;
+        text-align:center;
+        line-height:1.5;
+    }
+    .container{
+        background:#fff;
+        padding:20px;
+        border-radius:8px;
+        box-shadow:0 2px 8px rgba(0,0,0,0.1);
+        width:100%;
+        max-width:600px;
+        margin-top:20px;
+    }
+    input[type=file]{
+        width:100%;
+        margin:10px 0;
+    }
+    button{
+        background:#0066ff;
+        color:#fff;
+        border:none;
+        padding:10px 20px;
+        border-radius:4px;
+        cursor:pointer;
+        font-size:1rem;
+    }
+    button:disabled{
+        background:#999;
+        cursor:not-allowed;
+    }
+    audio{
+        width:100%;
+        margin-top:15px;
+    }
+    @media (max-width:480px){
+        h1{font-size:1.5rem;}
+        button{width:100%;}
+    }
+</style>
+<title>SilenceCut – Audio Silence Remover Browser Extension</title>
+<meta name="description" content="SilenceCut automatically removes silent gaps from recordings in your browser, giving podcasters and educators compact audio ready to publish.">
+<meta property="og:title" content="SilenceCut – Audio Silence Remover Browser Extension">
+<meta property="og:description" content="SilenceCut automatically removes silent gaps from recordings in your browser, giving podcasters and educators compact audio ready to publish.">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="SilenceCut – Audio Silence Remover Browser Extension">
+<meta name="twitter:description" content="SilenceCut automatically removes silent gaps from recordings in your browser, giving podcasters and educators compact audio ready to publish.">
+<link rel="canonical" href="https://achahboune.github.io/silencecut/">
+<meta property="og:url" content="https://achahboune.github.io/silencecut/">
+</head>
+<body>
+<h1>SilenceCut</h1>
+<p>Automatically remove silence from your audio recordings directly in the browser. Perfect for podcasters and online educators.</p>
+
+<div class="container">
+    <input type="file" id="fileInput" accept="audio/*">
+    <button id="processBtn" disabled>Remove Silence (Demo)</button>
+    <audio id="originalAudio" controls></audio>
+    <audio id="processedAudio" controls style="display:none;"></audio>
+</div>
+
+<script>
+const fileInput=document.getElementById('fileInput');
+const processBtn=document.getElementById('processBtn');
+const originalAudio=document.getElementById('originalAudio');
+const processedAudio=document.getElementById('processedAudio');
+
+let audioBuffer=null;
+let audioContext=new (window.AudioContext||window.webkitAudioContext)();
+
+fileInput.addEventListener('change', async e=>{
+    const file=e.target.files[0];
+    if(!file) return;
+    const arrayBuffer=await file.arrayBuffer();
+    audioBuffer=await audioContext.decodeAudioData(arrayBuffer);
+    const blob=new Blob([arrayBuffer],{type:file.type});
+    originalAudio.src=URL.createObjectURL(blob);
+    originalAudio.style.display='block';
+    processedAudio.style.display='none';
+    processBtn.disabled=false;
+});
+
+function trimSilence(buffer, threshold=0.02, minSilence=0.2){
+    const sampleRate=buffer.sampleRate;
+    const channelData=buffer.getChannelData(0);
+    const minSamples=Math.floor(minSilence*sampleRate);
+    let start=0, end=channelData.length-1;
+
+    // find start
+    for(let i=0;i<channelData.length;i++){
+        if(Math.abs(channelData[i])>threshold){
+            start=i;
+            break;
+        }
+    }
+    // find end
+    for(let i=channelData.length-1;i>=0;i--){
+        if(Math.abs(channelData[i])>threshold){
+            end=i;
+            break;
+        }
+    }
+    // simple trim (no internal silence removal for demo)
+    const trimmedLength=end-start+1;
+    const trimmedBuffer=audioContext.createBuffer(1,trimmedLength,sampleRate);
+    trimmedBuffer.copyToChannel(channelData.subarray(start,end+1),0);
+    return trimmedBuffer;
+}
+
+processBtn.addEventListener('click', async ()=>{
+    if(!audioBuffer) return;
+    const trimmed=trimSilence(audioBuffer);
+    const wavBlob=await bufferToWav(trimmed);
+    processedAudio.src=URL.createObjectURL(wavBlob);
+    processedAudio.style.display='block';
+});
+
+function bufferToWav(buffer){
+    return new Promise(resolve=>{
+        const numOfChan=buffer.numberOfChannels,
+            length=buffer.length * numOfChan * 2 + 44,
+            bufferArray=new ArrayBuffer(length),
+            view=new DataView(bufferArray),
+            channels=[],
+            sampleRate=buffer.sampleRate,
+            offset=0,
+            pos=0;
+
+        // write WAV header
+        setUint32(0x46464952); // "RIFF"
+        setUint32(length - 8); // file length - 8
+        setUint32(0x45564157); // "WAVE"
+
+        setUint32(0x20746d66); // "fmt " chunk
+        setUint32(16); // PCM format
+        setUint16(1); // linear PCM
+        setUint16(numOfChan);
+        setUint32(sampleRate);
+        setUint32(sampleRate * 2 * numOfChan); // byte rate
+        setUint16(numOfChan * 2); // block align
+        setUint16(16); // bits per sample
+
+        setUint32(0x61746164); // "data" - chunk
+        setUint32(length - pos - 4); // data length
+
+        // write interleaved data
+        for(let i=0;i<numOfChan;i++) channels.push(buffer.getChannelData(i));
+        while(pos<length){
+            for(let i=0;i<numOfChan;i++){
+                const sample=Math.max(-1,Math.min(1,channels[i][offset]||0));
+                const intSample=sample<0 ? sample*0x8000 : sample*0x7FFF;
+                view.setInt16(pos, intSample, true);
+                pos+=2;
+            }
+            offset++;
+        }
+
+        function setUint16(data){ view.setUint16(pos, data, true); pos+=2; }
+        function setUint32(data){ view.setUint32(pos, data, true); pos+=4; }
+
+        resolve(new Blob([bufferArray],{type:"audio/wav"}));
+    });
+}
+</script>
+</body>
+</html>
